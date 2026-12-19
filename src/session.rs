@@ -2500,7 +2500,10 @@ fn searching(session: Session<Mapping>, target: Target) -> ModelKind {
     if let (Browse::Shelf(_), Target::Key, Some(place)) = (&browse, &target, session.selection) {
         if let Some(code) = session.board.key_code(session.layer, place) {
             let hits = session.list(&browse).hits;
-            cursor = hits.iter().position(|hit| hit.code == code).unwrap_or(0);
+            cursor = hits
+                .iter()
+                .position(|hit| hit.code == code && hit.pick != vial::Pick::Any)
+                .unwrap_or(0);
         }
     }
     ModelKind::Search {
@@ -2755,9 +2758,39 @@ impl Model {
         }
         let found = session.list(&browse).hits.into_iter().nth(cursor);
         let code = match (found, &wrap) {
+            // vial-gui's Any: the query opens on the key's own keycode, to edit as an expression;
+            // the hit it computes is listed last (`Board::list`).
+            (Some(found), _) if found.pick == vial::Pick::Any => {
+                // Inside a `(kc)` pick the expression is the basic key, not the key's keycode.
+                let code = match (&target, session.selection, &wrap) {
+                    (Target::Key, Some(place), None) => {
+                        session.board.key_code(session.layer, place)
+                    }
+                    _ => None,
+                };
+                let back = match browse {
+                    Browse::Shelf(index) | Browse::Find { back: index, .. } => index,
+                    Browse::Part { .. } => ShelfIndex(0),
+                };
+                self.kind =
+                    ModelKind::Search {
+                        browse: Browse::Find {
+                            query: Query(code.map_or_else(
+                                || "0x".to_string(),
+                                |code| session.board.any_text(code),
+                            )),
+                            back,
+                        },
+                        session,
+                        cursor: 0,
+                        wrap,
+                        target,
+                    };
+                return;
+            }
             // Vial fills a `(kc)` code with a basic key only.
             (Some(found), Some(outer)) if found.code <= 0xFF => outer.code | found.code,
-            (Some(found), None) if found.masked => {
+            (Some(found), None) if found.pick == vial::Pick::Masked => {
                 self.kind = ModelKind::Search {
                     session,
                     browse: Browse::Shelf(ShelfIndex(0)),
@@ -3584,7 +3617,7 @@ fn render(
             let preview = listed
                 .hits
                 .get(*cursor)
-                .filter(|_| !query.starts_with('&'))
+                .filter(|hit| !query.starts_with('&') && hit.pick != vial::Pick::Any)
                 .and_then(|hit| match wrap {
                     Some(outer) => (hit.code <= 0xFF).then_some(outer.code | hit.code),
                     None => Some(hit.code),

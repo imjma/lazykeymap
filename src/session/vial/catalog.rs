@@ -28,7 +28,19 @@ pub(in crate::session) struct Found {
     pub(in crate::session) legend: String,
     /// The QMK name, shown beside the legend when it adds something.
     pub(in crate::session) token: String,
-    pub(in crate::session) masked: bool,
+    pub(in crate::session) pick: Pick,
+}
+
+/// What Enter does with a hit.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::session) enum Pick {
+    /// Stages `code`.
+    Code,
+    /// A Vial `(kc)` code: asks for the basic key that fills its low byte.
+    Masked,
+    /// vial-gui's Any button: opens the query on the key's keycode, to type an expression
+    /// (`any`). Its `code` means nothing.
+    Any,
 }
 
 pub(in crate::session) struct Listed {
@@ -251,19 +263,25 @@ pub(super) fn shelf_count(table: &Table) -> usize {
 /// An empty token returns no hits.
 pub(super) fn list(table: &Table, range: Range<'_>) -> Listed {
     match range {
-        Range::Shelf(index) => Listed {
-            title: shelf_title(&table.shelves, index),
-            hits: table
-                .shelves
-                .get(index)
-                .map(|shelf| {
-                    table.entries[shelf.start..shelf.end]
-                        .iter()
-                        .map(found)
-                        .collect()
-                })
-                .unwrap_or_default(),
-        },
+        Range::Shelf(index) => {
+            let mut hits = Vec::new();
+            if let Some(shelf) = table.shelves.get(index) {
+                // vial-gui starts these two tabs with its Any button.
+                if matches!(shelf.name, "Basic" | "ISO/JIS") {
+                    hits.push(Found {
+                        code: 0,
+                        legend: "Any".to_string(),
+                        token: String::new(),
+                        pick: Pick::Any,
+                    });
+                }
+                hits.extend(table.entries[shelf.start..shelf.end].iter().map(found));
+            }
+            Listed {
+                title: shelf_title(&table.shelves, index),
+                hits,
+            }
+        }
         Range::Find(token) => Listed {
             title: format!("search {token}"),
             hits: if token.is_empty() {
@@ -296,23 +314,290 @@ fn found(entry: &Entry) -> Found {
         code: entry.code,
         legend: entry.legend.clone(),
         token: entry.token.clone(),
-        masked: entry.masked,
+        pick: if entry.masked {
+            Pick::Masked
+        } else {
+            Pick::Code
+        },
     }
 }
 
+/// Vial's Any key: the keycode an expression names, read as vial-gui's `any_keycode.py`
+/// reads one. Numbers as Python writes them (`0x7E00`, `0b101`, `4`), the QMK names the
+/// table lists (`KC_A`) and their aliases (`KC_ESC`, `XXXXXXX`), `MOD_*` masks,
+/// `| ^ & << >> + - *` and parentheses, and QMK's
+/// keycode functions: `LCTL(KC_A)`, `LCTL_T(KC_A)`, `MT(MOD_LSFT, KC_B)`, `LT(1, KC_SPACE)`,
+/// `LT1(KC_SPACE)`, `MO(2)`, `OSM(MOD_LSFT)`, `TD(0)`. Case does not matter. `None` unless
+/// the whole text is one 16-bit keycode.
+pub(super) fn any(table: &Table, text: &str) -> Option<u16> {
+    let mut expr = Expr { table, text, at: 0 };
+    let value = expr.binary(0)?;
+    expr.skip();
+    if expr.at != text.len() {
+        return None;
+    }
+    u16::try_from(value).ok()
+}
+
+/// Operators by precedence, loosest first, as Python binds them.
+const LEVELS: &[&[&str]] = &[&["|"], &["^"], &["&"], &["<<", ">>"], &["+", "-"], &["*"]];
+
+/// QMK's five mod bits under each name its functions take: `LCTL(kc)` holds them, `LCTL_T(kc)`
+/// is their mod-tap, and `MOD_LCTL` is the mask itself.
+const MODS: &[(&str, i64)] = &[
+    ("LCTL", 0x01),
+    ("CTL", 0x01),
+    ("C", 0x01),
+    ("LSFT", 0x02),
+    ("SFT", 0x02),
+    ("S", 0x02),
+    ("LALT", 0x04),
+    ("LOPT", 0x04),
+    ("ALT", 0x04),
+    ("OPT", 0x04),
+    ("A", 0x04),
+    ("LGUI", 0x08),
+    ("LCMD", 0x08),
+    ("LWIN", 0x08),
+    ("GUI", 0x08),
+    ("CMD", 0x08),
+    ("WIN", 0x08),
+    ("G", 0x08),
+    ("RCTL", 0x11),
+    ("RSFT", 0x12),
+    ("RALT", 0x14),
+    ("ROPT", 0x14),
+    ("ALGR", 0x14),
+    ("RGUI", 0x18),
+    ("RCMD", 0x18),
+    ("RWIN", 0x18),
+    ("C_S", 0x03),
+    ("LCA", 0x05),
+    ("LSA", 0x06),
+    ("MEH", 0x07),
+    ("LCG", 0x09),
+    ("SGUI", 0x0A),
+    ("SCMD", 0x0A),
+    ("SWIN", 0x0A),
+    ("LSG", 0x0A),
+    ("LAG", 0x0C),
+    ("LCAG", 0x0D),
+    ("HYPR", 0x0F),
+    ("ALL", 0x0F),
+    ("RCS", 0x13),
+    ("RSA", 0x16),
+    ("SAGR", 0x16),
+    ("RCG", 0x19),
+    ("RCAG", 0x1D),
+];
+
+/// Layer functions that take the layer in the low five bits, as in `layer_keys`.
+const LAYER_FNS: &[(&str, i64)] = &[
+    ("TO", 0x5200),
+    ("MO", 0x5220),
+    ("DF", 0x5240),
+    ("TG", 0x5260),
+    ("OSL", 0x5280),
+    ("TT", 0x52C0),
+    ("PDF", 0x52E0),
+];
+
+fn mods(name: &str) -> Option<i64> {
+    MODS.iter()
+        .find(|(known, _)| *known == name)
+        .map(|&(_, bits)| bits)
+}
+
+/// A recursive-descent reader over `text`, `at` bytes in.
+struct Expr<'a> {
+    table: &'a Table,
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> Expr<'a> {
+    fn skip(&mut self) {
+        while self.text.as_bytes().get(self.at) == Some(&b' ') {
+            self.at += 1;
+        }
+    }
+
+    fn eat(&mut self, op: &str) -> bool {
+        self.skip();
+        let next = self.text[self.at..].starts_with(op);
+        if next {
+            self.at += op.len();
+        }
+        next
+    }
+
+    fn binary(&mut self, level: usize) -> Option<i64> {
+        let Some(ops) = LEVELS.get(level) else {
+            return self.unary();
+        };
+        let mut left = self.binary(level + 1)?;
+        while let Some(&op) = ops.iter().find(|op| self.eat(op)) {
+            let right = self.binary(level + 1)?;
+            left = match op {
+                "|" => left | right,
+                "^" => left ^ right,
+                "&" => left & right,
+                "<<" => left.checked_shl(u32::try_from(right).ok()?)?,
+                ">>" => left.checked_shr(u32::try_from(right).ok()?)?,
+                "+" => left.checked_add(right)?,
+                "-" => left.checked_sub(right)?,
+                _ => left.checked_mul(right)?,
+            };
+        }
+        Some(left)
+    }
+
+    fn unary(&mut self) -> Option<i64> {
+        if self.eat("-") {
+            return self.unary()?.checked_neg();
+        }
+        if self.eat("+") {
+            return self.unary();
+        }
+        if self.eat("(") {
+            let value = self.binary(0)?;
+            return self.eat(")").then_some(value);
+        }
+        let word = self.word()?;
+        if word.as_bytes()[0].is_ascii_digit() {
+            return number(word);
+        }
+        if !self.eat("(") {
+            return self.name(word);
+        }
+        let mut args = Vec::new();
+        if !self.eat(")") {
+            loop {
+                args.push(self.binary(0)?);
+                if self.eat(")") {
+                    break;
+                }
+                if !self.eat(",") {
+                    return None;
+                }
+            }
+        }
+        call(&word.to_ascii_uppercase(), &args)
+    }
+
+    /// A run of letters, digits, and `_`: a number or a name.
+    fn word(&mut self) -> Option<&'a str> {
+        self.skip();
+        let start = self.at;
+        let bytes = self.text.as_bytes();
+        while bytes
+            .get(self.at)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            self.at += 1;
+        }
+        (self.at > start).then(|| &self.text[start..self.at])
+    }
+
+    fn name(&self, word: &str) -> Option<i64> {
+        if let Some(entry) = self
+            .table
+            .entries
+            .iter()
+            .find(|entry| entry.token.eq_ignore_ascii_case(word))
+        {
+            return Some(i64::from(entry.code));
+        }
+        if let Some(&(_, code)) = keycodes::ALIASES
+            .iter()
+            .find(|(alias, _)| alias.eq_ignore_ascii_case(word))
+        {
+            return Some(i64::from(code));
+        }
+        mods(word.to_ascii_uppercase().strip_prefix("MOD_")?)
+    }
+}
+
+/// A Python integer literal: `0x`, `0o`, `0b`, or decimal, with `_` between digits.
+fn number(word: &str) -> Option<i64> {
+    let lower = word.to_ascii_lowercase().replace('_', "");
+    let (radix, digits) = match lower.get(..2) {
+        Some("0x") => (16, &lower[2..]),
+        Some("0o") => (8, &lower[2..]),
+        Some("0b") => (2, &lower[2..]),
+        _ => (10, lower.as_str()),
+    };
+    i64::from_str_radix(digits, radix).ok()
+}
+
+/// QMK's keycode functions, packed as quantum_keycodes.h packs them.
+fn call(name: &str, args: &[i64]) -> Option<i64> {
+    let mod_tap = |mods: i64, kc: i64| 0x2000 | (mods & 0x1F) << 8 | kc & 0xFF;
+    let layer_tap = |layer: i64, kc: i64| 0x4000 | (layer & 0x0F) << 8 | kc & 0xFF;
+    Some(match (name, args) {
+        ("MT", &[mods, kc]) => mod_tap(mods, kc),
+        ("LT", &[layer, kc]) => layer_tap(layer, kc),
+        ("LM", &[layer, mods]) => 0x5000 | (layer & 0x0F) << 5 | mods & 0x1F,
+        ("OSM", &[mods]) => 0x52A0 | mods & 0x1F,
+        ("TD", &[index]) => 0x5700 | index & 0xFF,
+        (_, &[kc]) => {
+            if let Some(&(_, base)) = LAYER_FNS.iter().find(|(known, _)| *known == name) {
+                base | kc & 0x1F
+            } else if let Some(layer) = name
+                .strip_prefix("LT")
+                .and_then(|n| n.parse::<i64>().ok())
+                .filter(|n| *n < 16)
+            {
+                layer_tap(layer, kc)
+            } else if let Some(bits) = name.strip_suffix("_T").and_then(mods) {
+                mod_tap(bits, kc)
+            } else {
+                mods(name)? << 8 | kc
+            }
+        }
+        _ => return None,
+    })
+}
+
 /// Hits by how they match: the legend itself (`k` is `K`), a legend that starts with it, then
-/// the QMK name without its `KC_` or `QK_` (`kp` is `KC_KP_…`), then anywhere. Every QMK name
+/// the QMK name or one of its aliases without its `KC_` or `QK_` (`kp` is `KC_KP_…`, `spc` is
+/// `KC_SPACE`), then anywhere in the legend or name. Every QMK name
 /// starts with `KC_`, so a bare `k` would otherwise rank every key alike.
 fn rank(table: &Table, query: &str) -> Vec<Found> {
+    fn bare_of(token: &str) -> &str {
+        token
+            .strip_prefix("kc_")
+            .or_else(|| token.strip_prefix("qk_"))
+            .unwrap_or(token)
+    }
     let query = query.to_lowercase();
+    // QMK's aliases rank as the name itself does (`kc_spc` is `KC_SPACE`), but only whole or
+    // as a prefix: a substring of every alias would bury the keys.
+    let mut by_alias: Vec<(u16, u8)> = Vec::new();
+    for &(alias, code) in keycodes::ALIASES {
+        let alias = alias.to_lowercase();
+        let bare = bare_of(&alias);
+        let tier = if bare == query || alias == query {
+            2u8
+        } else if bare.starts_with(&query) || alias.starts_with(&query) {
+            3
+        } else {
+            continue;
+        };
+        match by_alias.iter_mut().find(|(known, _)| *known == code) {
+            Some(best) => best.1 = best.1.min(tier),
+            None => by_alias.push((code, tier)),
+        }
+    }
     let mut ranked = Vec::new();
     for (index, entry) in table.entries.iter().enumerate() {
         let legend = entry.legend.to_lowercase();
         let token = entry.token.to_lowercase();
-        let bare = token
-            .strip_prefix("kc_")
-            .or_else(|| token.strip_prefix("qk_"))
-            .unwrap_or(&token);
+        let bare = bare_of(&token);
+        let alias = by_alias
+            .iter()
+            .find(|(code, _)| !entry.masked && *code == entry.code)
+            .map_or(u8::MAX, |&(_, tier)| tier);
         let tier = if legend == query {
             0u8
         } else if legend.starts_with(&query) {
@@ -324,8 +609,12 @@ fn rank(table: &Table, query: &str) -> Vec<Found> {
         } else if legend.contains(&query) || token.contains(&query) {
             4
         } else {
+            u8::MAX
+        }
+        .min(alias);
+        if tier == u8::MAX {
             continue;
-        };
+        }
         ranked.push((tier, entry.legend.len(), index, found(entry)));
     }
     ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
@@ -509,14 +798,65 @@ mod tests {
     fn shelf_zero_is_basic() {
         let table = merge(&[], 32, 0, Midi::None, 4, ALL);
         let listed = list(&table, Range::Shelf(0));
-        assert_eq!(
-            listed.hits.first().map(|hit| hit.legend.as_str()),
-            Some("NO")
-        );
+        let first: Vec<&str> = listed.hits[..2]
+            .iter()
+            .map(|hit| hit.legend.as_str())
+            .collect();
+        assert_eq!(first, ["Any", "NO"]);
+        assert!(listed.hits[0].pick == Pick::Any);
         assert_eq!(listed.hits.last().map(|hit| hit.legend.as_str()), Some("?"));
         assert!(listed.hits.iter().all(|hit| hit.legend != "MO(0)"));
         assert!(listed.hits.iter().all(|hit| hit.legend != "Mute"));
         assert!(listed.hits.iter().all(|hit| hit.legend != "Boot"));
+    }
+
+    #[test]
+    fn any_reads_vial_expressions() {
+        let table = merge(&[], 4, 0, Midi::None, 4, ALL);
+        let any = |text| any(&table, text);
+        assert_eq!(any("0x7E00"), Some(0x7E00));
+        assert_eq!(any("0X1f"), Some(0x1F));
+        assert_eq!(any("0b101"), Some(5));
+        assert_eq!(any("260"), Some(0x0104));
+        assert_eq!(any("KC_A"), Some(0x0004));
+        assert_eq!(any("LCTL(KC_A)"), Some(0x0104));
+        assert_eq!(any("lctl(kc_a)"), Some(0x0104));
+        assert_eq!(any("LCTL(LSFT(KC_A))"), Some(0x0304));
+        assert_eq!(any("KC_ESC"), Some(0x0029));
+        assert_eq!(any("LT(1, KC_SPC)"), Some(0x412C));
+        assert_eq!(any("XXXXXXX | _______"), Some(0x0001));
+        assert_eq!(any("KC_TILDE"), Some(0x0235));
+        assert_eq!(any("KC_A | 0x100"), Some(0x0104));
+        assert_eq!(any("(1 + 2) * 3 << 1"), Some(18));
+        assert_eq!(any("LSFT_T(KC_B)"), Some(0x2205));
+        assert_eq!(any("MT(MOD_LSFT | MOD_LCTL, KC_B)"), Some(0x2305));
+        assert_eq!(any("RCAG_T(KC_A)"), Some(0x3D04));
+        assert_eq!(any("LT(1, KC_SPACE)"), Some(0x412C));
+        assert_eq!(any("LT1(KC_SPACE)"), Some(0x412C));
+        assert_eq!(any("MO(2)"), Some(0x5222));
+        assert_eq!(any("TO(3)"), Some(0x5203));
+        assert_eq!(any("OSM(MOD_RGUI)"), Some(0x52B8));
+        assert_eq!(any("TD(25)"), Some(0x5719));
+        assert_eq!(any("LM(1, MOD_LALT)"), Some(0x5024));
+        for bad in [
+            "", "0x", "0x10000", "-1", "KC_A)", "(KC_A", "KC_NOPE", "LCTL()", "MO(1, 2)", "1 +",
+            "2 ** 3", "a",
+        ] {
+            assert_eq!(any(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn find_ranks_qmk_aliases_as_names() {
+        let table = merge(&[], 0, 0, Midi::None, 4, ALL);
+        let first = |query| list(&table, Range::Find(query)).hits[0].legend.clone();
+        assert_eq!(first("kc_spc"), "Space");
+        assert_eq!(first("KC_ESC"), "Esc");
+        assert_eq!(first("bspc"), "Bksp");
+        assert_eq!(first("xxxxxxx"), "NO");
+        // A legend match still comes before an alias.
+        assert_eq!(first("esc"), "Esc");
+        assert_eq!(first("1"), "1");
     }
 
     #[test]
@@ -655,6 +995,7 @@ mod tests {
                 list(&table, Range::Shelf(index))
                     .hits
                     .into_iter()
+                    .filter(|hit| hit.pick != Pick::Any)
                     .map(|hit| hit.legend),
             );
         }

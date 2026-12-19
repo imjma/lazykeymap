@@ -55,7 +55,7 @@ Plug in a Vial keyboard, or connect a ZMK keyboard built with Studio support by 
 |---|---|
 | `h` `j` `k` `l`, arrows | move between keys |
 | `tab`, `shift-tab` | next and previous layer, then the Tap Dance, Combos, and Macros tabs (on a keymap file: Combos, Macros, Behaviors, Conditional, and Encoders) |
-| `enter` or `/` | pick a keycode for the selected key. On Vial the Basic group is drawn as a keyboard, as in Vial: arrows move to the key beside, above, or below, and `NO`, `TRNS`, and the keys a keyboard has no room for follow under it |
+| `enter` or `/` | pick a keycode for the selected key. On Vial the Basic group is drawn as a keyboard, as in Vial: arrows move to the key beside, above, or below, and `Any`, `NO`, `TRNS`, and the keys a keyboard has no room for follow under it. `Any`, as in Vial, types a keycode as an expression (`LCTL(KC_A)`, `LT(1, KC_SPC)`, `MT(MOD_LSFT, KC_ESC)`) or a number (`0x7E00`); search lists what it computes last |
 | `u` (or `:u`, `:undo`) | undo the last change |
 | `:w` | write every change: to the keyboard, to the keymap file, or to both when they are linked |
 | `:wq` (or `:x`), `:q`, `:q!`, `:e!` (or `:discard`) | write and quit, quit, quit without writing, discard changes |

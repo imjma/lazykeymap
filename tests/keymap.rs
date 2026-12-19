@@ -329,7 +329,7 @@ fn enter_opens_the_catalog() -> lazykeymap::Result<()> {
     app.handle(lazykeymap::Event::Backspace)?;
     let text = app.screen().text();
     assert!(text.contains("[Basic]"), "{text}");
-    assert!(text.contains("> NO"), "{text}");
+    assert!(text.contains("> Any"), "{text}");
     app.handle(lazykeymap::Event::Char('e'))?;
     app.handle(lazykeymap::Event::Char('s'))?;
     app.handle(lazykeymap::Event::Char('c'))?;
@@ -728,7 +728,53 @@ fn catalog_endpoints_with_home_and_end() -> lazykeymap::Result<()> {
     app.handle(lazykeymap::Event::End)?;
     assert!(app.screen().text().contains("> ?"));
     app.handle(lazykeymap::Event::Home)?;
-    assert!(app.screen().text().contains("> NO"));
+    assert!(app.screen().text().contains("> Any"));
+    Ok(())
+}
+
+#[test]
+fn any_stages_a_typed_expression_or_number() -> lazykeymap::Result<()> {
+    use lazykeymap::Event;
+    let board = lazykeymap::MemoryBoard::from_definition(
+        r#"{"matrix":{"rows":1,"cols":1},"layouts":{"keymap":[["0,0"]]}}"#,
+    )?;
+    let mut app = lazykeymap::App::new(board.open()?, lazykeymap::TestScreen::new(40, 16));
+    // As vial-gui's Any button: the expression starts as the key's keycode.
+    app.handle(Event::Confirm)?;
+    app.handle(Event::Up)?;
+    assert!(
+        app.screen().text().contains("> Any"),
+        "{}",
+        app.screen().text()
+    );
+    app.handle(Event::Confirm)?;
+    let text = app.screen().text();
+    assert!(text.contains("› KC_NO"), "{text}");
+    for _ in 0.."KC_NO".len() {
+        app.handle(Event::Backspace)?;
+    }
+    for ch in "lctl(kc_a)".chars() {
+        app.handle(Event::Char(ch))?;
+    }
+    let text = app.screen().text();
+    assert!(text.contains("> LCtl+A  0x0104"), "{text}");
+    app.handle(Event::Confirm)?;
+    assert!(
+        app.screen().text().contains("selected LCtl+A"),
+        "{}",
+        app.screen().text()
+    );
+    // A number typed straight into search is listed too.
+    app.handle(Event::Confirm)?;
+    for ch in "0x5f0d".chars() {
+        app.handle(Event::Char(ch))?;
+    }
+    app.handle(Event::Confirm)?;
+    assert!(
+        app.screen().text().contains("selected 5F0D"),
+        "{}",
+        app.screen().text()
+    );
     Ok(())
 }
 
@@ -780,10 +826,10 @@ fn the_basic_group_is_a_keyboard_and_arrows_move_on_it() -> lazykeymap::Result<(
     app.handle(lazykeymap::Event::Confirm)?;
     let text = app.screen().text().to_string();
     assert!(text.contains("Bksp") && text.contains("RShift"), "{text}");
-    // From `NO` under the keyboard: up is the bottom-row key above it, up again the left Shift,
+    // From `NO` under the keyboard (after `Any`): up is the bottom-row key above it, up again the left Shift,
     // right along the row to Z, then up the stagger (Z sits under the gap of A and S) and back.
     for (event, landed) in [
-        (lazykeymap::Event::Up, "→ LCtrl"),
+        (lazykeymap::Event::Up, "→ LGui"),
         (lazykeymap::Event::Up, "→ LShift"),
         (lazykeymap::Event::Right, "→ Z"),
         (lazykeymap::Event::Up, "→ S"),

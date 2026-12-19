@@ -7,7 +7,7 @@ use std::sync::Arc;
 mod catalog;
 mod entries;
 mod keycodes;
-pub(super) use catalog::{Found, Listed, Range};
+pub(super) use catalog::{Found, Listed, Pick, Range};
 pub(super) use entries::{Action, Combo, Spot, Tab, TapDance, MAX_DELAY};
 pub(super) use layout::{
     basic_step, hits_at, search_across, zones, Column, Hit, Lower, Mode, ModeTone, Popup,
@@ -2448,13 +2448,39 @@ impl Board {
                             code: 0,
                             legend,
                             token,
-                            masked: false,
+                            pick: Pick::Code,
                         })
                         .collect(),
                 };
             }
         }
-        catalog::list(&self.catalog, range)
+        let typed = match range {
+            catalog::Range::Find(typed) => Some(typed),
+            catalog::Range::Shelf(_) => None,
+        };
+        let mut listed = catalog::list(&self.catalog, range);
+        // Vial's Any key: a query that reads as a keycode expression lists that keycode last,
+        // so a key it also names (`1`, `KC_A`) still comes first, and once only.
+        if let Some(code) = typed
+            .and_then(|typed| catalog::any(&self.catalog, typed))
+            .filter(|code| self.io.speaks(*code) && listed.hits.iter().all(|hit| hit.code != *code))
+        {
+            listed.hits.push(Found {
+                code,
+                legend: self.legend(code),
+                token: format!("0x{code:04X}"),
+                pick: Pick::Code,
+            });
+        }
+        listed
+    }
+
+    /// The Any key's expression for `code` before it is edited, as vial-gui fills its dialog:
+    /// the QMK name when the table lists one, else the number.
+    pub(super) fn any_text(&self, code: u16) -> String {
+        catalog::token(&self.catalog, code)
+            .filter(|token| catalog::any(&self.catalog, token) == Some(code))
+            .unwrap_or_else(|| format!("0x{code:04X}"))
     }
 
     /// Whether a typed binding has every parameter its behavior takes; `None` where bindings
