@@ -202,6 +202,7 @@ struct Store {
     open: bool,
     /// Every report fails, as a keyboard that went to sleep or was unplugged.
     unplugged: bool,
+    bluetooth: bool,
 }
 
 impl Store {
@@ -428,6 +429,7 @@ impl MemoryBoard {
             encoder_count,
             open: false,
             unplugged: false,
+            bluetooth: false,
         };
         store.resize(1);
         Ok(Self {
@@ -498,6 +500,12 @@ impl MemoryBoard {
         self
     }
 
+    /// Listed as connected over Bluetooth, not a cable.
+    pub fn bluetooth(self) -> Self {
+        self.store.borrow_mut().bluetooth = true;
+        self
+    }
+
     /// From now on every report fails, as when the keyboard sleeps or is unplugged.
     pub fn unplug(&self) {
         self.store.borrow_mut().unplugged = true;
@@ -517,10 +525,15 @@ impl MemoryBoard {
     }
 
     fn candidate(&self) -> Candidate {
-        let name = self.store.borrow().name.clone();
+        let store = self.store.borrow();
         Candidate {
             listing: Box::new(Listing {
-                name,
+                name: store.name.clone(),
+                link: if store.bluetooth {
+                    Link::Bluetooth
+                } else {
+                    Link::Wired
+                },
                 ..Listing::default()
             }),
             io: Some(Box::new(FakeIo {
@@ -546,6 +559,17 @@ pub(super) struct Listing {
     /// `vid:pid` in hex.
     pub(super) usb: String,
     pub(super) serial: String,
+    pub(super) link: Link,
+}
+
+/// How a candidate is reached. The choose screen heads each keyboard group by it.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Link {
+    #[default]
+    Wired,
+    Bluetooth,
+    /// A keymap file, alone or linked with the keyboard that runs it: no heading.
+    File,
 }
 
 /// Vial boards over HID, then ZMK Studio boards over USB serial. Skip every other device.
@@ -577,12 +601,18 @@ pub(super) fn enumerate() -> Result<Vec<Candidate>> {
                 maker: info.manufacturer_string().unwrap_or_default().to_string(),
                 usb: format!("{:04x}:{:04x}", info.vendor_id(), info.product_id()),
                 serial: info.serial_number().unwrap_or_default().to_string(),
+                link: match info.bus_type() {
+                    hidapi::BusType::Bluetooth => Link::Bluetooth,
+                    _ => Link::Wired,
+                },
             }),
             io: Some(Box::new(io)),
             guard: None,
         });
     }
     found.extend(zmk::enumerate());
+    // Wired first, then Bluetooth, each in the order found: the choose screen heads each group.
+    found.sort_by_key(|candidate| candidate.listing.link == Link::Bluetooth);
     Ok(found)
 }
 
@@ -626,6 +656,7 @@ fn linked_listing(file: &Listing, board: &str) -> Listing {
         maker: "keymap file and keyboard".to_string(),
         usb: file.usb.clone(),
         serial: String::new(),
+        link: Link::File,
     }
 }
 

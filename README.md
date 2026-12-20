@@ -49,7 +49,7 @@ A ZMK keyboard over Bluetooth needs no setup beyond pairing it (Omarchy's Blueto
 
 ## Use
 
-Plug in a Vial keyboard, or connect a ZMK keyboard built with Studio support by USB or Bluetooth, and run `lazykeymap`. To edit a ZMK keymap file instead, name it or its zmk-config folder: `lazykeymap config/corne.keymap`. Pick the keyboard, then:
+Plug in a Vial keyboard, or connect a ZMK keyboard built with Studio support by USB or Bluetooth, and run `lazykeymap`. To edit a ZMK keymap file instead, name it or its zmk-config folder: `lazykeymap config/corne.keymap`. Pick the keyboard (wired and Bluetooth boards are listed apart), then:
 
 | Keys | Does |
 |---|---|

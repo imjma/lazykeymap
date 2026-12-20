@@ -1011,7 +1011,7 @@ fn compose(top: Top<'_>, frame: Frame<'_>) -> String {
     };
     let key_lines = match &top.body {
         Body::Keys(caps, _) => paint_rows(caps, cols).len(),
-        Body::Pick { boards, .. } => (boards.len() * 3).saturating_sub(1),
+        Body::Pick { boards, .. } => (boards.len() * 3).saturating_sub(1) + pick_headings(boards),
         Body::Reading(_) => 3,
         // A sheet scrolls, so it takes what is left after the bars and borders, at least two lines.
         Body::Sheet(sheet) => {
@@ -1349,7 +1349,27 @@ fn columns_body(
     out
 }
 
-/// Two lines per board, a blank line between: name and maker, then USB id and serial.
+/// The heading over a keyboard that starts a group, even a group of one; keymap files have none.
+fn pick_group(boards: &[super::Candidate], index: usize) -> Option<&'static str> {
+    let link = boards[index].listing.link;
+    let first = index == 0 || boards[index - 1].listing.link != link;
+    match link {
+        _ if !first => None,
+        super::Link::Wired => Some("Wired"),
+        super::Link::Bluetooth => Some("Bluetooth"),
+        super::Link::File => None,
+    }
+}
+
+/// Lines the group headings take.
+fn pick_headings(boards: &[super::Candidate]) -> usize {
+    (0..boards.len())
+        .filter(|&index| pick_group(boards, index).is_some())
+        .count()
+}
+
+/// Two lines per board, a blank line between: name and maker, then USB id and serial. `Wired`
+/// and `Bluetooth` head the keyboards' groups.
 /// The cursor's card is lighter and carries an accent bar. While it opens, its second line is a
 /// progress bar; a board that would not open says why in place of the maker.
 fn pick_cards(
@@ -1396,6 +1416,9 @@ fn pick_cards(
             .join("  ·  ");
         if index > 0 {
             out.push(String::new());
+        }
+        if let Some(group) = pick_group(boards, index) {
+            out.push(format!("{pad}{}", dye(group, DIM, true)));
         }
         out.push(format!(
             "{pad}{}",
@@ -3096,6 +3119,27 @@ mod tests {
             w: 1.0,
             h: 1.0,
         }
+    }
+
+    #[test]
+    fn a_lone_keyboard_still_says_how_it_is_connected() {
+        let one = |link| super::super::Candidate {
+            listing: Box::new(super::super::Listing {
+                name: "Corne".to_string(),
+                link,
+                ..Default::default()
+            }),
+            io: None,
+            guard: None,
+        };
+        let first = |link| {
+            visible_text(&pick_cards(&[one(link)], 0, &super::super::CardNote::None, 60)[0])
+                .trim()
+                .to_string()
+        };
+        assert_eq!(first(super::super::Link::Wired), "Wired");
+        assert_eq!(first(super::super::Link::Bluetooth), "Bluetooth");
+        assert!(first(super::super::Link::File).contains("Corne"));
     }
 
     #[test]

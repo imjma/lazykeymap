@@ -256,6 +256,7 @@ pub(super) fn enumerate() -> Vec<Candidate> {
                     maker: "ZMK Studio".to_string(),
                     usb: format!("{:04x}:{:04x}", usb.vid, usb.pid),
                     serial: usb.serial_number.clone().unwrap_or_default(),
+                    link: super::Link::Wired,
                 },
             ));
         }
@@ -269,6 +270,7 @@ pub(super) fn enumerate() -> Vec<Candidate> {
                     maker: "ZMK Studio".to_string(),
                     usb: path.clone(),
                     serial: String::new(),
+                    link: super::Link::Wired,
                 },
             ));
         }
@@ -381,6 +383,7 @@ fn bluetooth() -> Vec<Candidate> {
                     maker: "ZMK Studio".to_string(),
                     usb: "bluetooth".to_string(),
                     serial,
+                    link: super::Link::Bluetooth,
                 },
             ));
         }

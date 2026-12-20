@@ -99,6 +99,49 @@ fn pick_when_two() -> lazykeymap::Result<()> {
 }
 
 #[test]
+fn pick_lists_wired_and_bluetooth_apart() -> lazykeymap::Result<()> {
+    let wired = lazykeymap::MemoryBoard::from_definition(include_str!("fixtures/mini.json"))?
+        .named("alpha");
+    let air = lazykeymap::MemoryBoard::from_definition(include_str!("fixtures/other.json"))?
+        .named("beta")
+        .bluetooth();
+    let mut app = lazykeymap::App::new(
+        lazykeymap::MemoryBoard::choose(&[wired, air])?,
+        lazykeymap::TestScreen::new(40, 14),
+    );
+    let text = app.screen().text().to_string();
+    let at = |word: &str| text.find(word).unwrap_or_else(|| panic!("{word}: {text}"));
+    assert!(at("Wired") < at("alpha"), "{text}");
+    assert!(at("alpha") < at("Bluetooth"), "{text}");
+    assert!(at("Bluetooth") < at("beta"), "{text}");
+    // The headings are not stops: one step goes from the wired board to the Bluetooth one.
+    app.handle(lazykeymap::Event::Down)?;
+    app.handle(lazykeymap::Event::Confirm)?;
+    assert!(
+        app.screen().text().contains("beta"),
+        "{}",
+        app.screen().text()
+    );
+    Ok(())
+}
+
+#[test]
+fn pick_heads_wired_keyboards_once() -> lazykeymap::Result<()> {
+    let alpha = lazykeymap::MemoryBoard::from_definition(include_str!("fixtures/mini.json"))?
+        .named("alpha");
+    let beta = lazykeymap::MemoryBoard::from_definition(include_str!("fixtures/other.json"))?
+        .named("beta");
+    let app = lazykeymap::App::new(
+        lazykeymap::MemoryBoard::choose(&[alpha, beta])?,
+        lazykeymap::TestScreen::new(40, 12),
+    );
+    let text = app.screen().text();
+    assert_eq!(text.matches("Wired").count(), 1, "{text}");
+    assert!(!text.contains("Bluetooth"), "{text}");
+    Ok(())
+}
+
+#[test]
 fn keymap_opens_before_tap_dances_arrive() -> lazykeymap::Result<()> {
     let board =
         lazykeymap::MemoryBoard::from_definition(include_str!("fixtures/mini.json"))?.tap_dances(4);

@@ -87,6 +87,7 @@ pub(in crate::session) fn candidates(path: &Path) -> Result<Vec<Candidate>> {
                     maker: "keymap file".to_string(),
                     usb: path.display().to_string(),
                     serial: String::new(),
+                    link: super::Link::File,
                 }),
                 io: Some(Box::new(FileIo {
                     path,
